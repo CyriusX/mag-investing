@@ -2,7 +2,7 @@ node_modules
 dist
 .git
 .env
-storage
+/storage/
 tmp
 coverage
 *.log
