@@ -1,6 +1,6 @@
 # Deploy no EasyPanel
 
-Use o mesmo repositório e o mesmo `Dockerfile` em dois serviços App, além dos serviços gerenciados PostgreSQL e Redis.
+Use o mesmo repositório em dois serviços App: `Dockerfile.api` para a API e `Dockerfile.worker` para o worker, além dos serviços gerenciados PostgreSQL e Redis.
 
 ## 1. Serviços de dados
 
@@ -10,19 +10,17 @@ Crie um PostgreSQL e um Redis dentro do mesmo projeto do EasyPanel. Não publiqu
 
 - Fonte: repositório Git do projeto.
 - Método de build: Dockerfile.
-- Caminho: `Dockerfile`.
+- Caminho: `Dockerfile.api`.
 - Proxy port: `3000`.
 - Domínio: o domínio público usado pela IA.
 - Health check: `/health/ready`.
-- `APP_ROLE=api`.
 - `RUN_MIGRATIONS=true` na primeira implantação; depois pode permanecer `true`, pois `prisma migrate deploy` é idempotente.
 - Memória sugerida: 384–512 MB.
 
 ## 3. App `mag-worker`
 
-- Mesma fonte e Dockerfile.
+- Mesma fonte, usando `Dockerfile.worker`.
 - Sem domínio e sem porta pública.
-- `APP_ROLE=worker`.
 - `RUN_MIGRATIONS=false`.
 - Uma réplica.
 - Memória sugerida: 1 GB.
