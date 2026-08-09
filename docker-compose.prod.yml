@@ -1,0 +1,81 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-mag}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+      POSTGRES_DB: ${POSTGRES_DB:-mag}
+    volumes: ["mag-postgres:/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    mem_limit: 1g
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "256mb", "--maxmemory-policy", "noeviction"]
+    volumes: ["mag-redis:/data"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    mem_limit: 320m
+  migrate:
+    build: .
+    command: ["./node_modules/.bin/prisma", "migrate", "deploy"]
+    environment: &app-env
+      NODE_ENV: production
+      DATABASE_URL: postgresql://${POSTGRES_USER:-mag}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-mag}?schema=public
+      REDIS_URL: redis://redis:6379
+      ADMIN_API_KEY: ${ADMIN_API_KEY:?ADMIN_API_KEY is required}
+      MCP_SERVICE_TOKEN: ${MCP_SERVICE_TOKEN:?MCP_SERVICE_TOKEN is required}
+      RAW_STORAGE_PATH: /data/raw
+      CVM_REQUEST_TIMEOUT_MS: ${CVM_REQUEST_TIMEOUT_MS:-30000}
+      CVM_DOWNLOAD_TIMEOUT_MS: ${CVM_DOWNLOAD_TIMEOUT_MS:-600000}
+      CVM_MAX_DOWNLOAD_BYTES: ${CVM_MAX_DOWNLOAD_BYTES:-750000000}
+      CVM_MAX_UNCOMPRESSED_BYTES: ${CVM_MAX_UNCOMPRESSED_BYTES:-5000000000}
+      CVM_MAX_ZIP_ENTRIES: ${CVM_MAX_ZIP_ENTRIES:-200}
+      CVM_MIN_TEMP_FREE_BYTES: ${CVM_MIN_TEMP_FREE_BYTES:-1000000000}
+      CVM_WORKER_CONCURRENCY: ${CVM_WORKER_CONCURRENCY:-1}
+      BULLMQ_COMPLETED_RETENTION: ${BULLMQ_COMPLETED_RETENTION:-500}
+      BULLMQ_FAILED_RETENTION: ${BULLMQ_FAILED_RETENTION:-1000}
+      MCP_RATE_LIMIT_PER_MINUTE: ${MCP_RATE_LIMIT_PER_MINUTE:-120}
+    depends_on:
+      postgres: { condition: service_healthy }
+    restart: "no"
+  api:
+    build: .
+    command: ["node", "dist/apps/api/main.js"]
+    restart: unless-stopped
+    environment: *app-env
+    ports: ["3000:3000"]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000/health/ready"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    mem_limit: 384m
+  worker:
+    build: .
+    command: ["node", "dist/apps/worker/main.js"]
+    restart: unless-stopped
+    environment:
+      <<: *app-env
+      NODE_OPTIONS: --max-old-space-size=768
+    volumes: ["mag-raw:/data/raw", "mag-temp:/tmp"]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+    mem_limit: 1g
+volumes:
+  mag-postgres:
+  mag-redis:
+  mag-raw:
+  mag-temp:
