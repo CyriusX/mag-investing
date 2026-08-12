@@ -5,6 +5,8 @@ import { z } from 'zod';
 import { getRegulatoryReport, resolveIssuer } from '../../contexts/regulatory/public/regulatory-report.js';
 import { issuerCandidateSchema, regulatoryReportSchema } from '../../contexts/regulatory/public/regulatory-dtos.js';
 import { env } from '../../shared/config/env.js';
+import { getNotifications } from '../../contexts/regulatory/public/regulatory-notifications.js';
+import { notificationsResultSchema, regulatoryEventTypeSchema } from '../../contexts/regulatory/public/regulatory-notification-dtos.js';
 
 export const requireMcpToken: RequestHandler = (req, res, next) => {
   if (req.header('authorization') !== `Bearer ${env.MCP_SERVICE_TOKEN}`) { res.status(401).json({ error: 'unauthorized' }); return; }
@@ -32,6 +34,21 @@ export function createMagMcpServer() {
     if (!report) return { isError: true, content: [{ type: 'text', text: `Issuer not found: ${issuerId}` }] };
     const validated = regulatoryReportSchema.parse(report);
     return { content: [{ type: 'text', text: JSON.stringify(validated) }], structuredContent: { report: validated } };
+  });
+  server.registerTool('get_notifications', {
+    title: 'Get new official CVM notifications',
+    description: 'Return paginated official CVM events detected after ingestion. Use for new/revised disclosures and new financial periods. These are official disclosures, not editorial news or market prices. Preserve warnings and cite sourceUrl.',
+    inputSchema: {
+      issuerIds: z.array(z.string().uuid()).max(100).optional(),
+      types: z.array(regulatoryEventTypeSchema).max(6).optional(),
+      since: z.string().datetime().optional(),
+      cursor: z.string().min(1).optional(),
+      limit: z.number().int().min(1).max(100).default(50),
+    },
+    outputSchema: { result: notificationsResultSchema },
+  }, async ({ issuerIds, types, since, cursor, limit }) => {
+    const result = notificationsResultSchema.parse(await getNotifications({ issuerIds, types, since: since ? new Date(since) : undefined, cursor, limit }));
+    return { content: [{ type: 'text', text: JSON.stringify(result) }], structuredContent: { result } };
   });
   return server;
 }

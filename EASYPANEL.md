@@ -27,7 +27,7 @@ Crie um PostgreSQL e um Redis dentro do mesmo projeto do EasyPanel. Não publiqu
 - Monte um volume persistente em `/data/raw`.
 - Monte um volume com espaço suficiente em `/tmp` ou garanta pelo menos o valor de `CVM_MIN_TEMP_FREE_BYTES` no armazenamento efêmero.
 
-## 4. Variáveis nos dois Apps
+## 4. Variáveis compartilhadas
 
 ```env
 NODE_ENV=production
@@ -62,3 +62,17 @@ Use valores diferentes e fortes para `ADMIN_API_KEY` e `MCP_SERVICE_TOKEN`. O to
 5. Execute uma sincronização pequena e confira `/internal/integrations/cvm/runs`.
 
 Restrinja `/internal/*` e `/metrics` por rede, proxy ou autenticação adicional. O EasyPanel configura domínio e certificado HTTPS pela seção Domains & Proxy.
+
+## 6. Agendas do worker
+
+O próprio `mag-worker` registra e consome as agendas BullMQ; não existe um terceiro App. Configure no worker:
+
+```env
+CVM_SCHEDULE_TIMEZONE=America/Sao_Paulo
+CVM_SCHEDULE_IPE=5 * * * *
+CVM_SCHEDULE_CAD=0 3 * * *
+CVM_SCHEDULE_FINANCIAL=15 3 * * *
+CVM_SCHEDULE_PREVIOUS_YEAR=30 4 * * 0
+```
+
+O IPE do ano corrente roda a cada hora. CAD, DFP e ITR do ano corrente rodam diariamente. IPE, DFP e ITR do ano anterior rodam semanalmente para capturar correções tardias. O backfill mais antigo continua manual. Publique o worker somente depois que a API aplicar a migration e estiver saudável.

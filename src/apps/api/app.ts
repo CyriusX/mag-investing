@@ -11,12 +11,32 @@ import { InvalidQueryError, parseDate, parseLimit } from './query.js';
 import { env } from '../../shared/config/env.js';
 import { handleMcp, requireMcpToken } from '../mcp/server.js';
 import { getRegulatoryReport, resolveIssuer } from '../../contexts/regulatory/public/regulatory-report.js';
+import { getNotifications } from '../../contexts/regulatory/public/regulatory-notifications.js';
+import { regulatoryEventTypes } from '../../contexts/regulatory/public/regulatory-notification-dtos.js';
 
 export const app = express();
 app.use(express.json({ limit: '1mb' }), pinoHttp({ logger }));
 const registry = new client.Registry();
 client.collectDefaultMetrics({ register: registry, prefix: 'mag_' });
 const mcpRequests = new client.Counter({ name: 'mag_mcp_requests_total', help: 'MCP HTTP requests', labelNames: ['status'], registers: [registry] });
+const cvmLastChecked = new client.Gauge({ name: 'mag_cvm_remote_file_last_checked_timestamp_seconds', help: 'Unix timestamp of the last remote CVM check', labelNames: ['dataset', 'external_id'], registers: [registry] });
+const cvmConsecutiveFailures = new client.Gauge({ name: 'mag_cvm_remote_file_consecutive_failures', help: 'Consecutive failures while checking a remote CVM file', labelNames: ['dataset', 'external_id'], registers: [registry] });
+const regulatoryEventLastDetected = new client.Gauge({ name: 'mag_regulatory_event_last_detected_timestamp_seconds', help: 'Unix timestamp of the latest detected regulatory event', labelNames: ['type'], registers: [registry] });
+async function refreshDomainMetrics() {
+  const [files, events] = await Promise.all([
+    prisma.remoteFileState.findMany({ select: { dataset: true, externalId: true, lastCheckedAt: true, consecutiveFailures: true } }),
+    prisma.regulatoryEvent.groupBy({ by: ['type'], _max: { detectedAt: true } }),
+  ]);
+  cvmLastChecked.reset();
+  cvmConsecutiveFailures.reset();
+  regulatoryEventLastDetected.reset();
+  for (const file of files) {
+    const labels = { dataset: file.dataset, external_id: file.externalId };
+    cvmLastChecked.set(labels, file.lastCheckedAt.getTime() / 1_000);
+    cvmConsecutiveFailures.set(labels, file.consecutiveFailures);
+  }
+  for (const event of events) if (event._max.detectedAt) regulatoryEventLastDetected.set({ type: event.type }, event._max.detectedAt.getTime() / 1_000);
+}
 const rateBuckets = new Map<string, { minute: number; count: number }>();
 const mcpRateLimit: express.RequestHandler = (req, res, next) => {
   const key = req.ip || 'unknown';
@@ -34,7 +54,10 @@ app.get('/health/ready', async (_req, res) => {
   catch { res.status(503).json({ status: 'not_ready' }); }
 });
 app.get('/health', (_req, res) => res.json({ status: 'ok' }));
-app.get('/metrics', async (_req, res) => { res.type(registry.contentType).send(await registry.metrics()); });
+app.get('/metrics', async (_req, res) => {
+  try { await refreshDomainMetrics(); } catch (error) { logger.warn({ error }, 'Failed to refresh domain metrics'); }
+  res.type(registry.contentType).send(await registry.metrics());
+});
 app.all('/mcp', mcpRateLimit, requireMcpToken, (req, res, next) => { mcpRequests.inc({ status: 'accepted' }); void handleMcp(req, res, next); });
 
 app.post('/internal/integrations/cvm/sync', requireAdmin, async (req, res) => {
@@ -88,6 +111,23 @@ app.get('/internal/integrations/cvm/runs', requireAdmin, async (req, res) => {
 app.get('/internal/integrations/cvm/errors', requireAdmin, async (req, res) => {
   const take = parseLimit(req.query.limit, 50, 100);
   res.json(await prisma.providerError.findMany({ take, orderBy: { createdAt: 'desc' } }));
+});
+app.get('/internal/integrations/cvm/files', requireAdmin, async (_req, res) => {
+  const files = await prisma.remoteFileState.findMany({ orderBy: [{ dataset: 'asc' }, { externalId: 'asc' }] });
+  res.json(files.map((file) => ({ ...file, contentLength: file.contentLength?.toString() ?? null })));
+});
+app.get('/v1/regulatory/notifications', async (req, res) => {
+  const issuerIds = typeof req.query.issuerIds === 'string' ? req.query.issuerIds.split(',').filter(Boolean) : undefined;
+  const requestedTypes = typeof req.query.types === 'string' ? req.query.types.split(',') : undefined;
+  const types = requestedTypes?.filter((value): value is (typeof regulatoryEventTypes)[number] => regulatoryEventTypes.includes(value as (typeof regulatoryEventTypes)[number]));
+  if (requestedTypes && types?.length !== requestedTypes.length) { res.status(400).json({ error: 'invalid notification type', allowed: regulatoryEventTypes }); return; }
+  const sinceRaw = typeof req.query.since === 'string' ? req.query.since : undefined;
+  const since = sinceRaw ? new Date(sinceRaw) : undefined;
+  if (since && Number.isNaN(since.getTime())) { res.status(400).json({ error: 'since must be an ISO date-time' }); return; }
+  let data;
+  try { data = await getNotifications({ issuerIds, types, since, cursor: typeof req.query.cursor === 'string' ? req.query.cursor : undefined, limit: parseLimit(req.query.limit, 50, 100) }); }
+  catch (error) { if (error instanceof Error && error.message === 'Invalid notification cursor') { res.status(400).json({ error: 'invalid cursor' }); return; } throw error; }
+  res.json({ data });
 });
 app.get('/v1/regulatory/issuers/:id/documents', async (req, res) => {
   const take = parseLimit(req.query.limit, 50, 100);

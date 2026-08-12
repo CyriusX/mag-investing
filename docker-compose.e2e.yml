@@ -5,7 +5,7 @@ services:
       POSTGRES_USER: mag
       POSTGRES_PASSWORD: mag
       POSTGRES_DB: mag_e2e
-    ports: ["55432:5432"]
+    ports: ["15432:5432"]
     tmpfs: ["/var/lib/postgresql/data"]
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U mag -d mag_e2e"]
@@ -14,7 +14,7 @@ services:
       retries: 20
   redis-e2e:
     image: redis:7-alpine
-    ports: ["56379:6379"]
+    ports: ["16379:6379"]
     tmpfs: ["/data"]
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]

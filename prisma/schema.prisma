@@ -34,117 +34,176 @@ enum DocumentKind {
   ITR
 }
 
+enum RegulatoryEventType {
+  ISSUER_NEW
+  ISSUER_STATUS_CHANGED
+  DISCLOSURE_NEW
+  DISCLOSURE_REVISED
+  FINANCIAL_PERIOD_NEW
+  FINANCIAL_PERIOD_REVISED
+}
+
 model Issuer {
-  id          String   @id @default(uuid())
-  cvmCode     String   @unique @map("cvm_code")
-  cnpj        String?
-  legalName   String   @map("legal_name")
-  tradeName   String?  @map("trade_name")
-  status      String?
-  createdAt   DateTime @default(now()) @map("created_at")
-  updatedAt   DateTime @updatedAt @map("updated_at")
-  documents   RegulatoryDocument[]
-  statements  FinancialStatement[]
+  id         String               @id @default(uuid())
+  cvmCode    String               @unique @map("cvm_code")
+  cnpj       String?
+  legalName  String               @map("legal_name")
+  tradeName  String?              @map("trade_name")
+  status     String?
+  createdAt  DateTime             @default(now()) @map("created_at")
+  updatedAt  DateTime             @updatedAt @map("updated_at")
+  documents  RegulatoryDocument[]
+  statements FinancialStatement[]
+  events     RegulatoryEvent[]
+
   @@index([cnpj])
   @@map("issuers")
 }
 
+model RemoteFileState {
+  id                  String    @id @default(uuid())
+  dataset             Dataset
+  externalId          String    @map("external_id")
+  sourceUrl           String    @map("source_url")
+  etag                String?
+  lastModified        String?   @map("last_modified")
+  contentLength       BigInt?   @map("content_length")
+  lastCheckedAt       DateTime  @map("last_checked_at")
+  lastChangedAt       DateTime? @map("last_changed_at")
+  lastDownloadedAt    DateTime? @map("last_downloaded_at")
+  lastProcessedAt     DateTime? @map("last_processed_at")
+  consecutiveFailures Int       @default(0) @map("consecutive_failures")
+  lastError           String?   @map("last_error")
+  createdAt           DateTime  @default(now()) @map("created_at")
+  updatedAt           DateTime  @updatedAt @map("updated_at")
+
+  @@unique([dataset, externalId])
+  @@map("remote_file_states")
+}
+
+model RegulatoryEvent {
+  id          String              @id @default(uuid())
+  type        RegulatoryEventType
+  dedupeKey   String              @unique @map("dedupe_key")
+  issuerId    String              @map("issuer_id")
+  issuer      Issuer              @relation(fields: [issuerId], references: [id])
+  documentId  String?             @map("document_id")
+  title       String
+  subject     String?
+  category    String?
+  sourceUrl   String              @map("source_url")
+  publishedAt DateTime            @map("published_at")
+  detectedAt  DateTime            @default(now()) @map("detected_at")
+  revision    Int                 @default(1)
+  metadata    Json?
+
+  @@index([issuerId, detectedAt, id])
+  @@index([type, detectedAt])
+  @@map("regulatory_events")
+}
+
 model IntegrationRun {
-  id             String    @id @default(uuid())
-  dataset        Dataset
-  status         RunStatus @default(PENDING)
-  correlationId  String    @map("correlation_id")
-  discovered     Int       @default(0)
-  processed      Int       @default(0)
-  rejected       Int       @default(0)
-  startedAt      DateTime? @map("started_at")
-  completedAt    DateTime? @map("completed_at")
-  createdAt      DateTime  @default(now()) @map("created_at")
-  files          ProviderFile[]
-  errors         ProviderError[]
+  id            String          @id @default(uuid())
+  dataset       Dataset
+  status        RunStatus       @default(PENDING)
+  correlationId String          @map("correlation_id")
+  discovered    Int             @default(0)
+  processed     Int             @default(0)
+  rejected      Int             @default(0)
+  startedAt     DateTime?       @map("started_at")
+  completedAt   DateTime?       @map("completed_at")
+  createdAt     DateTime        @default(now()) @map("created_at")
+  files         ProviderFile[]
+  errors        ProviderError[]
+
   @@index([dataset, createdAt])
   @@map("integration_runs")
 }
 
 model ProviderFile {
-  id          String     @id @default(uuid())
-  runId       String     @map("run_id")
+  id          String         @id @default(uuid())
+  runId       String         @map("run_id")
   run         IntegrationRun @relation(fields: [runId], references: [id])
   dataset     Dataset
-  externalId  String     @map("external_id")
-  sourceUrl   String     @map("source_url")
+  externalId  String         @map("external_id")
+  sourceUrl   String         @map("source_url")
   checksum    String
-  contentType String?    @map("content_type")
-  sizeBytes   BigInt     @map("size_bytes")
-  objectKey   String?    @map("object_key")
+  contentType String?        @map("content_type")
+  sizeBytes   BigInt         @map("size_bytes")
+  objectKey   String?        @map("object_key")
   status      FileStatus
-  fetchedAt   DateTime   @default(now()) @map("fetched_at")
+  fetchedAt   DateTime       @default(now()) @map("fetched_at")
+
   @@unique([dataset, externalId, checksum])
   @@map("provider_files")
 }
 
 model RegulatoryDocument {
-  id          String       @id @default(uuid())
-  issuerId    String       @map("issuer_id")
-  issuer      Issuer       @relation(fields: [issuerId], references: [id])
-  kind        DocumentKind
-  externalId  String       @map("external_id")
-  category    String?
-  subject     String?
-  sourceUrl   String       @map("source_url")
-  publishedAt DateTime     @map("published_at")
-  fetchedAt   DateTime     @map("fetched_at")
-  currentVersion Int       @default(1) @map("current_version")
-  versions    DocumentVersion[]
+  id             String            @id @default(uuid())
+  issuerId       String            @map("issuer_id")
+  issuer         Issuer            @relation(fields: [issuerId], references: [id])
+  kind           DocumentKind
+  externalId     String            @map("external_id")
+  category       String?
+  subject        String?
+  sourceUrl      String            @map("source_url")
+  publishedAt    DateTime          @map("published_at")
+  fetchedAt      DateTime          @map("fetched_at")
+  currentVersion Int               @default(1) @map("current_version")
+  versions       DocumentVersion[]
+
   @@unique([kind, externalId])
   @@index([issuerId, publishedAt])
   @@map("regulatory_documents")
 }
 
 model DocumentVersion {
-  id          String   @id @default(uuid())
-  documentId  String   @map("document_id")
-  document    RegulatoryDocument @relation(fields: [documentId], references: [id])
-  version     Int
-  checksum    String
-  payload     Json
-  createdAt   DateTime @default(now()) @map("created_at")
+  id         String             @id @default(uuid())
+  documentId String             @map("document_id")
+  document   RegulatoryDocument @relation(fields: [documentId], references: [id])
+  version    Int
+  checksum   String
+  payload    Json
+  createdAt  DateTime           @default(now()) @map("created_at")
+
   @@unique([documentId, version])
   @@unique([documentId, checksum])
   @@map("document_versions")
 }
 
 model FinancialStatement {
-  id             String       @id @default(uuid())
-  issuerId       String       @map("issuer_id")
-  issuer         Issuer       @relation(fields: [issuerId], references: [id])
-  kind           DocumentKind
-  referenceDate  DateTime     @map("reference_date") @db.Date
-  statementType  String       @map("statement_type")
-  accountCode    String       @map("account_code")
-  accountName    String       @map("account_name")
-  amount         Decimal      @db.Decimal(24, 4)
-  currency       String       @default("BRL")
-  scale          Int          @default(1)
-  consolidated   Boolean
-  version        Int          @default(1)
-  checksum       String
-  sourceUrl      String       @map("source_url")
-  fetchedAt      DateTime     @map("fetched_at")
+  id            String       @id @default(uuid())
+  issuerId      String       @map("issuer_id")
+  issuer        Issuer       @relation(fields: [issuerId], references: [id])
+  kind          DocumentKind
+  referenceDate DateTime     @map("reference_date") @db.Date
+  statementType String       @map("statement_type")
+  accountCode   String       @map("account_code")
+  accountName   String       @map("account_name")
+  amount        Decimal      @db.Decimal(24, 4)
+  currency      String       @default("BRL")
+  scale         Int          @default(1)
+  consolidated  Boolean
+  version       Int          @default(1)
+  checksum      String
+  sourceUrl     String       @map("source_url")
+  fetchedAt     DateTime     @map("fetched_at")
+
   @@unique([issuerId, kind, referenceDate, statementType, accountCode, consolidated, version])
   @@index([issuerId, kind, referenceDate])
   @@map("financial_statements")
 }
 
 model ProviderError {
-  id        String   @id @default(uuid())
-  runId     String   @map("run_id")
-  run       IntegrationRun @relation(fields: [runId], references: [id])
-  stage     String
-  externalId String? @map("external_id")
-  message   String
-  context   Json?
-  createdAt DateTime @default(now()) @map("created_at")
+  id         String         @id @default(uuid())
+  runId      String         @map("run_id")
+  run        IntegrationRun @relation(fields: [runId], references: [id])
+  stage      String
+  externalId String?        @map("external_id")
+  message    String
+  context    Json?
+  createdAt  DateTime       @default(now()) @map("created_at")
+
   @@index([runId, createdAt])
   @@map("provider_errors")
 }
@@ -158,5 +217,6 @@ model AuditLog {
   correlationId String   @map("correlation_id")
   metadata      Json?
   createdAt     DateTime @default(now()) @map("created_at")
+
   @@map("audit_logs")
 }

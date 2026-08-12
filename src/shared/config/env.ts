@@ -22,6 +22,11 @@ const schema = z.object({
   BULLMQ_COMPLETED_RETENTION: z.coerce.number().int().min(10).default(500),
   BULLMQ_FAILED_RETENTION: z.coerce.number().int().min(10).default(1000),
   MCP_RATE_LIMIT_PER_MINUTE: z.coerce.number().int().min(1).default(120),
+  CVM_SCHEDULE_TIMEZONE: z.string().default('America/Sao_Paulo'),
+  CVM_SCHEDULE_IPE: z.string().default('5 * * * *'),
+  CVM_SCHEDULE_CAD: z.string().default('0 3 * * *'),
+  CVM_SCHEDULE_FINANCIAL: z.string().default('15 3 * * *'),
+  CVM_SCHEDULE_PREVIOUS_YEAR: z.string().default('30 4 * * 0'),
 });
 
 export const env = schema.parse(process.env);

@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { Dataset } from '@prisma/client';
 import { prisma } from '../../../../platform/database/prisma.js';
 import type { ObjectStorage } from '../../../../platform/storage/object-storage.js';
-import type { CvmDataset, DownloadedArtifact, RegulatorySource, SourceFile } from '../domain/datasets.js';
+import type { FetchResult, CvmDataset, RegulatorySource, SourceFile } from '../domain/datasets.js';
 import type { ArtifactProcessor } from './artifact-processor.js';
 
 export class SyncCvm {
@@ -22,17 +22,32 @@ export class SyncCvm {
     const run = await prisma.integrationRun.create({
       data: { dataset, correlationId, status: 'PROCESSING', startedAt: new Date(), discovered: 1 },
     });
+    const previousState = await prisma.remoteFileState.findUnique({
+      where: { dataset_externalId: { dataset, externalId: file.externalId } },
+    });
     let stage = 'fetch';
     let providerFileId: string | undefined;
-    let artifact: DownloadedArtifact | undefined;
+    let artifact: FetchResult | undefined;
+    const checkedAt = new Date();
     try {
-      artifact = await this.source.fetch(file);
+      artifact = await this.source.fetch(file, force ? {} : { etag: previousState?.etag, lastModified: previousState?.lastModified });
+      if (artifact.status === 'not-modified') {
+        await prisma.remoteFileState.upsert({
+          where: { dataset_externalId: { dataset, externalId: file.externalId } },
+          create: { dataset, externalId: file.externalId, sourceUrl: file.url, etag: artifact.etag, lastModified: artifact.lastModified, contentLength: artifact.contentLength, lastCheckedAt: checkedAt },
+          update: { sourceUrl: file.url, etag: artifact.etag ?? previousState?.etag, lastModified: artifact.lastModified ?? previousState?.lastModified, contentLength: artifact.contentLength ?? previousState?.contentLength, lastCheckedAt: checkedAt, consecutiveFailures: 0, lastError: null },
+        });
+        await prisma.integrationRun.update({ where: { id: run.id }, data: { status: 'COMPLETED', completedAt: new Date() } });
+        return;
+      }
+
       const checksum = artifact.checksum;
       const objectKey = `cvm/${file.dataset.toLowerCase()}/${checksum}/${file.externalId}`;
       const exists = await prisma.providerFile.findUnique({
         where: { dataset_externalId_checksum: { dataset, externalId: file.externalId, checksum } },
       });
       let rejected = 0;
+      let processed = false;
       if (!exists) {
         stage = 'store';
         await this.storage.putFile(objectKey, artifact.path);
@@ -41,33 +56,47 @@ export class SyncCvm {
         });
         providerFileId = providerFile.id;
         stage = 'process';
-        const result = await this.processor.process(file, artifact.path, checksum, providerFile.fetchedAt);
+        const result = await this.processor.process(file, artifact.path, checksum, providerFile.fetchedAt, { emitEvents: Boolean(previousState?.lastProcessedAt) });
         rejected = result.rejected;
+        processed = true;
         await prisma.providerFile.update({ where: { id: providerFile.id }, data: { status: 'PROCESSED' } });
         await this.recordRejections(run.id, file, result);
       } else if (force || exists.status !== 'PROCESSED') {
         providerFileId = exists.id;
         stage = 'process';
-        const result = await this.processor.process(file, artifact.path, checksum, exists.fetchedAt);
+        const result = await this.processor.process(file, artifact.path, checksum, exists.fetchedAt, { emitEvents: Boolean(previousState?.lastProcessedAt) });
         rejected = result.rejected;
+        processed = true;
         await prisma.providerFile.update({ where: { id: exists.id }, data: { status: 'PROCESSED' } });
         await this.recordRejections(run.id, file, result);
       }
+      const now = new Date();
+      await prisma.remoteFileState.upsert({
+        where: { dataset_externalId: { dataset, externalId: file.externalId } },
+        create: { dataset, externalId: file.externalId, sourceUrl: file.url, etag: artifact.etag, lastModified: artifact.lastModified, contentLength: artifact.contentLength ?? artifact.sizeBytes, lastCheckedAt: checkedAt, lastChangedAt: exists?.fetchedAt ?? now, lastDownloadedAt: now, lastProcessedAt: processed ? now : (exists?.status === 'PROCESSED' ? exists.fetchedAt : undefined) },
+        update: { sourceUrl: file.url, etag: artifact.etag, lastModified: artifact.lastModified, contentLength: artifact.contentLength ?? artifact.sizeBytes, lastCheckedAt: checkedAt, lastChangedAt: exists ? previousState?.lastChangedAt : now, lastDownloadedAt: now, ...(processed ? { lastProcessedAt: now } : {}), consecutiveFailures: 0, lastError: null },
+      });
       await prisma.integrationRun.update({
         where: { id: run.id },
-        data: { processed: 1, rejected, status: 'COMPLETED', completedAt: new Date() },
+        data: { processed: processed ? 1 : 0, rejected, status: 'COMPLETED', completedAt: now },
       });
     } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
       if (providerFileId) await prisma.providerFile.update({ where: { id: providerFileId }, data: { status: 'FAILED' } });
+      await prisma.remoteFileState.upsert({
+        where: { dataset_externalId: { dataset, externalId: file.externalId } },
+        create: { dataset, externalId: file.externalId, sourceUrl: file.url, lastCheckedAt: checkedAt, consecutiveFailures: 1, lastError: message },
+        update: { lastCheckedAt: checkedAt, consecutiveFailures: { increment: 1 }, lastError: message },
+      });
       await prisma.providerError.create({
-        data: { runId: run.id, stage, externalId: file.externalId, message: error instanceof Error ? error.message : String(error), context: { url: file.url, year: file.year } },
+        data: { runId: run.id, stage, externalId: file.externalId, message, context: { url: file.url, year: file.year } },
       });
       await prisma.integrationRun.update({
         where: { id: run.id }, data: { processed: 0, rejected: 1, status: 'FAILED', completedAt: new Date() },
       });
       throw error;
     } finally {
-      await artifact?.cleanup();
+      if (artifact?.status === 'downloaded') await artifact.cleanup();
     }
   }
 

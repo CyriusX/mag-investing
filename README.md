@@ -57,7 +57,7 @@ O endpoint retorna `202`, `jobId` e `correlationId`. Downloads grandes nunca sã
 
 ## Testes
 
-`pnpm test` executa os testes unitários. `pnpm test:e2e` sobe PostgreSQL e Redis isolados, aplica o schema, gera fixtures CAD/IPE, processa a fila BullMQ duas vezes e confirma idempotência. Os containers E2E usam o projeto Docker `mag-investing-e2e` e são removidos ao final; o ambiente de desenvolvimento não é afetado.
+`pnpm test` executa os testes unitários. `pnpm test:e2e` sobe PostgreSQL e Redis isolados, aplica as migrations de produção, gera fixtures CAD/IPE, processa a fila BullMQ duas vezes e confirma idempotência. Os containers E2E usam o projeto Docker `mag-investing-e2e` e são removidos ao final; o ambiente de desenvolvimento não é afetado.
 
 Consultas públicas:
 
@@ -83,3 +83,11 @@ Tools disponíveis:
 - `get_regulatory_report`: recebe o UUID de um emissor e retorna DTO consolidado com cobertura, frescor, divulgações IPE, série DFP/ITR, fontes e warnings.
 
 O relatório entrega `value` já calculado como `reportedAmount × scale`. A IA deve preservar warnings e citar `sourceUrl` para afirmações factuais materiais. O E2E instancia um cliente MCP real e chama as duas tools.
+
+### Atualizações e notificações
+
+O processo `mag-worker` registra as agendas e também consome as sincronizações incrementais do ano corrente e as verificações semanais do ano anterior. Validadores HTTP evitam downloads quando a CVM retorna `304`; checksum preserva a idempotência como fallback.
+
+- `GET /v1/regulatory/notifications`: eventos oficiais paginados por cursor.
+- `GET /internal/integrations/cvm/files`: estado de verificação, download e processamento por arquivo.
+- `get_notifications`: tool MCP para novas divulgações, revisões e períodos financeiros. Aceita filtros por emissor/tipo, `since`, cursor e limite; a IA deve citar `sourceUrl` e não apresentar esses eventos como notícias editoriais ou cotações.
