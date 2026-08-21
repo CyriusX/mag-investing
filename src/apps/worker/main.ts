@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { Worker } from 'bullmq';
-import { CVM_FILE_JOB, CVM_SYNC_JOB, cvmQueue, redis } from '../../contexts/platform/jobs/queues.js';
+import { B3_COTAHIST_JOB, CVM_FILE_JOB, CVM_SYNC_JOB, b3Queue, cvmQueue, redis } from '../../contexts/platform/jobs/queues.js';
 import { CvmHttpSource } from '../../contexts/regulatory/integrations/cvm/infrastructure/cvm-http-source.js';
 import { SyncCvm } from '../../contexts/regulatory/integrations/cvm/application/sync-cvm.js';
 import { LocalObjectStorage } from '../../contexts/platform/storage/local-object-storage.js';
@@ -10,37 +10,34 @@ import { CvmArtifactProcessor } from '../../contexts/regulatory/integrations/cvm
 import { prisma } from '../../contexts/platform/database/prisma.js';
 import { env } from '../../shared/config/env.js';
 import { registerCvmSchedules } from './cvm-schedules.js';
+import { SyncB3Cotahist } from '../../contexts/market/integrations/b3/application/sync-b3-cotahist.js';
+import { B3CotahistSource } from '../../contexts/market/integrations/b3/infrastructure/b3-cotahist-source.js';
+import { B3CotahistProcessor } from '../../contexts/market/integrations/b3/infrastructure/b3-cotahist-processor.js';
+import { cotahistFileFor } from '../../contexts/market/integrations/b3/domain/cotahist-files.js';
 
-const sync = new SyncCvm(new CvmHttpSource(), new LocalObjectStorage(), new CvmArtifactProcessor());
+const storage = new LocalObjectStorage();
+const cvmSync = new SyncCvm(new CvmHttpSource(), storage, new CvmArtifactProcessor());
+const b3Sync = new SyncB3Cotahist(new B3CotahistSource(), storage, new B3CotahistProcessor());
 
 async function main() {
   const schedules = await registerCvmSchedules();
-  await prisma.auditLog.create({
-    data: {
-      actor: 'worker',
-      action: 'cvm.schedules.registered',
-      entityType: 'bullmq_scheduler',
-      correlationId: randomUUID(),
-      metadata: { schedules, timezone: env.CVM_SCHEDULE_TIMEZONE },
-    },
-  });
+  await prisma.auditLog.create({ data: { actor: 'worker', action: 'schedules.registered', entityType: 'bullmq_scheduler', correlationId: randomUUID(), metadata: { cvm: schedules, timezone: env.CVM_SCHEDULE_TIMEZONE } } });
 
-  const worker = new Worker('cvm-ingestion', async (job) => {
-    if (job.name === CVM_SYNC_JOB) {
-      await sync.execute(job.data.datasets as CvmDataset[], (job.data.correlationId as string | undefined) ?? randomUUID(), job.data.force === true);
-      return;
-    }
-    if (job.name === CVM_FILE_JOB) {
-      const dataset = job.data.dataset as CvmDataset;
-      const year = job.data.year as number | 'current';
-      await sync.executeFile(cvmSourceFileFor(dataset, year, env.CVM_BASE_URL), (job.data.correlationId as string | undefined) ?? randomUUID(), job.data.force === true);
-      return;
-    }
-    throw new Error(`Unsupported job: ${job.name}`);
+  const cvmWorker = new Worker('cvm-ingestion', async (job) => {
+    if (job.name === CVM_SYNC_JOB) { await cvmSync.execute(job.data.datasets as CvmDataset[], job.data.correlationId ?? randomUUID(), job.data.force === true); return; }
+    if (job.name === CVM_FILE_JOB) { await cvmSync.executeFile(cvmSourceFileFor(job.data.dataset as CvmDataset, job.data.year, env.CVM_BASE_URL), job.data.correlationId ?? randomUUID(), job.data.force === true); return; }
+    throw new Error(`Unsupported CVM job: ${job.name}`);
   }, { connection: redis, concurrency: env.CVM_WORKER_CONCURRENCY, lockDuration: 120_000 });
 
-  worker.on('completed', (job) => logger.info({ jobId: job.id }, 'CVM job completed'));
-  worker.on('failed', (job, error) => logger.error({ jobId: job?.id, error }, 'CVM job failed'));
+  const b3Worker = new Worker('b3-ingestion', async (job) => {
+    if (job.name !== B3_COTAHIST_JOB) throw new Error(`Unsupported B3 job: ${job.name}`);
+    await b3Sync.executeFile(cotahistFileFor(Number(job.data.year), env.B3_COTAHIST_BASE_URL), job.data.correlationId ?? randomUUID(), job.data.force === true);
+  }, { connection: redis, concurrency: env.B3_WORKER_CONCURRENCY, lockDuration: 900_000 });
+
+  cvmWorker.on('completed', (job) => logger.info({ jobId: job.id }, 'CVM job completed'));
+  cvmWorker.on('failed', (job, error) => logger.error({ jobId: job?.id, error }, 'CVM job failed'));
+  b3Worker.on('completed', (job) => logger.info({ jobId: job.id }, 'B3 job completed'));
+  b3Worker.on('failed', (job, error) => logger.error({ jobId: job?.id, error }, 'B3 job failed'));
 
   const refreshTimer = setInterval(() => {
     void registerCvmSchedules().catch((error) => logger.error({ error }, 'CVM schedule refresh failed'));
@@ -52,17 +49,16 @@ async function main() {
     shuttingDown = true;
     clearInterval(refreshTimer);
     logger.info({ signal }, 'Shutting down worker');
-    await worker.close();
-    await Promise.allSettled([cvmQueue.close(), redis.quit(), prisma.$disconnect()]);
+    await Promise.allSettled([cvmWorker.close(), b3Worker.close()]);
+    await Promise.allSettled([cvmQueue.close(), b3Queue.close(), redis.quit(), prisma.$disconnect()]);
   };
-
   process.once('SIGTERM', () => void shutdown('SIGTERM'));
   process.once('SIGINT', () => void shutdown('SIGINT'));
-  logger.info({ concurrency: env.CVM_WORKER_CONCURRENCY, schedules: schedules.length }, 'mag-worker listening');
+  logger.info({ cvmConcurrency: env.CVM_WORKER_CONCURRENCY, b3Concurrency: env.B3_WORKER_CONCURRENCY }, 'mag-worker listening');
 }
 
 void main().catch(async (error) => {
   logger.error({ error }, 'Worker startup failed');
-  await Promise.allSettled([cvmQueue.close(), redis.quit(), prisma.$disconnect()]);
+  await Promise.allSettled([cvmQueue.close(), b3Queue.close(), redis.quit(), prisma.$disconnect()]);
   process.exitCode = 1;
 });
