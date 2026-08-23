@@ -12,6 +12,7 @@ enum Dataset {
   IPE
   DFP
   ITR
+  COTAHIST
 }
 
 enum RunStatus {
@@ -55,6 +56,7 @@ model Issuer {
   documents  RegulatoryDocument[]
   statements FinancialStatement[]
   events     RegulatoryEvent[]
+  assets     Asset[]
 
   @@index([cnpj])
   @@map("issuers")
@@ -121,18 +123,19 @@ model IntegrationRun {
 }
 
 model ProviderFile {
-  id          String         @id @default(uuid())
-  runId       String         @map("run_id")
-  run         IntegrationRun @relation(fields: [runId], references: [id])
+  id          String            @id @default(uuid())
+  runId       String            @map("run_id")
+  run         IntegrationRun    @relation(fields: [runId], references: [id])
   dataset     Dataset
-  externalId  String         @map("external_id")
-  sourceUrl   String         @map("source_url")
+  externalId  String            @map("external_id")
+  sourceUrl   String            @map("source_url")
   checksum    String
-  contentType String?        @map("content_type")
-  sizeBytes   BigInt         @map("size_bytes")
-  objectKey   String?        @map("object_key")
+  contentType String?           @map("content_type")
+  sizeBytes   BigInt            @map("size_bytes")
+  objectKey   String?           @map("object_key")
   status      FileStatus
-  fetchedAt   DateTime       @default(now()) @map("fetched_at")
+  fetchedAt   DateTime          @default(now()) @map("fetched_at")
+  prices      InstrumentPrice[]
 
   @@unique([dataset, externalId, checksum])
   @@map("provider_files")
@@ -219,4 +222,84 @@ model AuditLog {
   createdAt     DateTime @default(now()) @map("created_at")
 
   @@map("audit_logs")
+}
+
+model Asset {
+  id          String       @id @default(uuid())
+  issuerId    String?      @map("issuer_id")
+  issuer      Issuer?      @relation(fields: [issuerId], references: [id], onDelete: SetNull)
+  name        String
+  type        String
+  currency    String       @default("BRL")
+  status      String       @default("ACTIVE")
+  createdAt   DateTime     @default(now()) @map("created_at")
+  updatedAt   DateTime     @updatedAt @map("updated_at")
+  instruments Instrument[]
+
+  @@index([issuerId])
+  @@map("assets")
+}
+
+model Instrument {
+  id            String                 @id @default(uuid())
+  assetId       String                 @map("asset_id")
+  asset         Asset                  @relation(fields: [assetId], references: [id])
+  ticker        String
+  isin          String?
+  market        String                 @default("B3")
+  marketType    Int                    @map("market_type")
+  specification String?
+  status        String                 @default("ACTIVE")
+  firstSeenAt   DateTime               @map("first_seen_at") @db.Date
+  lastSeenAt    DateTime               @map("last_seen_at") @db.Date
+  createdAt     DateTime               @default(now()) @map("created_at")
+  updatedAt     DateTime               @updatedAt @map("updated_at")
+  prices        InstrumentPrice[]
+  aliases       FinancialEntityAlias[]
+
+  @@unique([market, ticker, marketType])
+  @@index([ticker])
+  @@index([isin])
+  @@map("instruments")
+}
+
+model InstrumentPrice {
+  id                 String       @id @default(uuid())
+  instrumentId       String       @map("instrument_id")
+  instrument         Instrument   @relation(fields: [instrumentId], references: [id])
+  referenceDate      DateTime     @map("reference_date") @db.Date
+  distributionNumber Int          @default(0) @map("distribution_number")
+  currency           String       @default("BRL")
+  open               Decimal      @db.Decimal(24, 4)
+  high               Decimal      @db.Decimal(24, 4)
+  low                Decimal      @db.Decimal(24, 4)
+  average            Decimal      @db.Decimal(24, 4)
+  close              Decimal      @db.Decimal(24, 4)
+  bestBid            Decimal?     @map("best_bid") @db.Decimal(24, 4)
+  bestAsk            Decimal?     @map("best_ask") @db.Decimal(24, 4)
+  trades             Int
+  quantity           BigInt
+  volume             Decimal      @db.Decimal(28, 4)
+  sourceFileId       String       @map("source_file_id")
+  sourceFile         ProviderFile @relation(fields: [sourceFileId], references: [id])
+  createdAt          DateTime     @default(now()) @map("created_at")
+
+  @@unique([instrumentId, referenceDate])
+  @@index([referenceDate])
+  @@map("instrument_prices")
+}
+
+model FinancialEntityAlias {
+  id              String     @id @default(uuid())
+  instrumentId    String     @map("instrument_id")
+  instrument      Instrument @relation(fields: [instrumentId], references: [id])
+  alias           String
+  normalizedAlias String     @map("normalized_alias")
+  source          String
+  priority        Int        @default(0)
+  createdAt       DateTime   @default(now()) @map("created_at")
+
+  @@unique([instrumentId, normalizedAlias])
+  @@index([normalizedAlias])
+  @@map("financial_entity_aliases")
 }

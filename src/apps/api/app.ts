@@ -3,7 +3,7 @@ import express from 'express';
 import pinoHttp from 'pino-http';
 import { buildCvmBackfillPlan, cvmDatasets } from '../../contexts/regulatory/integrations/cvm/domain/datasets.js';
 import { prisma } from '../../contexts/platform/database/prisma.js';
-import { CVM_FILE_JOB, CVM_SYNC_JOB, cvmJobOptions, cvmQueue, redis } from '../../contexts/platform/jobs/queues.js';
+import { B3_COTAHIST_JOB, CVM_FILE_JOB, CVM_SYNC_JOB, b3Queue, cvmJobOptions, cvmQueue, redis } from '../../contexts/platform/jobs/queues.js';
 import client from 'prom-client';
 import { logger } from '../../shared/kernel/logger.js';
 import { requireAdmin } from './auth.js';
@@ -24,7 +24,7 @@ const cvmConsecutiveFailures = new client.Gauge({ name: 'mag_cvm_remote_file_con
 const regulatoryEventLastDetected = new client.Gauge({ name: 'mag_regulatory_event_last_detected_timestamp_seconds', help: 'Unix timestamp of the latest detected regulatory event', labelNames: ['type'], registers: [registry] });
 async function refreshDomainMetrics() {
   const [files, events] = await Promise.all([
-    prisma.remoteFileState.findMany({ select: { dataset: true, externalId: true, lastCheckedAt: true, consecutiveFailures: true } }),
+    prisma.remoteFileState.findMany({ where: { dataset: { in: [...cvmDatasets] } }, select: { dataset: true, externalId: true, lastCheckedAt: true, consecutiveFailures: true } }),
     prisma.regulatoryEvent.groupBy({ by: ['type'], _max: { detectedAt: true } }),
   ]);
   cvmLastChecked.reset();
@@ -60,6 +60,30 @@ app.get('/metrics', async (_req, res) => {
 });
 app.all('/mcp', mcpRateLimit, requireMcpToken, (req, res, next) => { mcpRequests.inc({ status: 'accepted' }); void handleMcp(req, res, next); });
 
+app.post('/internal/integrations/b3/cotahist/backfill', requireAdmin, async (req, res) => {
+  const currentYear = new Date().getUTCFullYear();
+  const fromYear = Number(req.body?.fromYear ?? currentYear);
+  const toYear = Number(req.body?.toYear ?? currentYear);
+  if (!Number.isInteger(fromYear) || !Number.isInteger(toYear) || fromYear < 1986 || toYear > currentYear || fromYear > toYear) {
+    res.status(400).json({ error: 'fromYear/toYear must define a valid range between 1986 and the current year' }); return;
+  }
+  const correlationId = randomUUID(); const force = req.body?.force === true;
+  const years = Array.from({ length: toYear - fromYear + 1 }, (_, index) => fromYear + index);
+  const jobs = await b3Queue.addBulk(years.map((year, index) => ({ name: B3_COTAHIST_JOB, data: { year, correlationId, force }, opts: { ...cvmJobOptions, jobId: `b3-cotahist-${year}-${correlationId}`, priority: index + 1 } })));
+  await prisma.auditLog.create({ data: { actor: 'admin-api-key', action: 'b3.cotahist.backfill.requested', entityType: 'bullmq_batch', entityId: correlationId, correlationId, metadata: { fromYear, toYear, force } } });
+  res.status(202).json({ correlationId, force, jobs: jobs.map((job, index) => ({ jobId: job.id, year: years[index] })) });
+});
+
+app.get('/internal/integrations/b3/jobs/:id', requireAdmin, async (req, res) => {
+  const job = await b3Queue.getJob(String(req.params.id));
+  if (!job) { res.status(404).json({ error: 'job_not_found' }); return; }
+  res.json({ id: job.id, name: job.name, data: job.data, state: await job.getState(), attemptsMade: job.attemptsMade, failedReason: job.failedReason || null, timestamp: job.timestamp, finishedOn: job.finishedOn });
+});
+
+app.get('/internal/integrations/b3/files', requireAdmin, async (_req, res) => {
+  const files = await prisma.remoteFileState.findMany({ where: { dataset: 'COTAHIST' }, orderBy: { externalId: 'asc' } });
+  res.json(files.map((file) => ({ ...file, contentLength: file.contentLength?.toString() ?? null })));
+});
 app.post('/internal/integrations/cvm/sync', requireAdmin, async (req, res) => {
   const requested = req.body?.datasets;
   if (requested !== undefined && (!Array.isArray(requested) || requested.some((item) => !cvmDatasets.includes(item)))) {
@@ -113,7 +137,7 @@ app.get('/internal/integrations/cvm/errors', requireAdmin, async (req, res) => {
   res.json(await prisma.providerError.findMany({ take, orderBy: { createdAt: 'desc' } }));
 });
 app.get('/internal/integrations/cvm/files', requireAdmin, async (_req, res) => {
-  const files = await prisma.remoteFileState.findMany({ orderBy: [{ dataset: 'asc' }, { externalId: 'asc' }] });
+  const files = await prisma.remoteFileState.findMany({ where: { dataset: { in: [...cvmDatasets] } }, orderBy: [{ dataset: 'asc' }, { externalId: 'asc' }] });
   res.json(files.map((file) => ({ ...file, contentLength: file.contentLength?.toString() ?? null })));
 });
 app.get('/v1/regulatory/notifications', async (req, res) => {

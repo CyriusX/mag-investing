@@ -39,7 +39,7 @@ export async function getRegulatoryReport(issuerId: string) {
   const [documents, statements, runs, financialCoverage, documentCoverage] = await Promise.all([
     prisma.regulatoryDocument.findMany({ where: { issuerId }, take: 20, orderBy: { publishedAt: 'desc' }, select: { id: true, category: true, subject: true, sourceUrl: true, publishedAt: true, fetchedAt: true, currentVersion: true } }),
     prisma.financialStatement.findMany({ where: { issuerId, consolidated: true, accountCode: { in: Object.values(metricAccounts) } }, orderBy: [{ referenceDate: 'desc' }, { version: 'desc' }] }),
-    prisma.integrationRun.findMany({ orderBy: { createdAt: 'desc' }, take: 100 }),
+    prisma.integrationRun.findMany({ where: { dataset: { in: ['CAD', 'IPE', 'DFP', 'ITR'] } }, orderBy: { createdAt: 'desc' }, take: 100 }),
     prisma.financialStatement.aggregate({ where: { issuerId }, _min: { referenceDate: true }, _max: { referenceDate: true, fetchedAt: true } }),
     prisma.regulatoryDocument.aggregate({ where: { issuerId }, _min: { publishedAt: true }, _max: { publishedAt: true, fetchedAt: true } }),
   ]);

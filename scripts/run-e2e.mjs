@@ -22,7 +22,7 @@ function run(command, args, options = {}) {
 try {
   run('docker', [...compose, 'up', '-d', '--wait']);
   run(process.platform === 'win32' ? 'node_modules\\.bin\\prisma.cmd' : 'node_modules/.bin/prisma', ['migrate', 'deploy']);
-  run(process.platform === 'win32' ? 'node_modules\\.bin\\vitest.cmd' : 'node_modules/.bin/vitest', ['run', 'src/contexts/regulatory/integrations/cvm/cvm.e2e.test.ts']);
+  run(process.platform === 'win32' ? 'node_modules\\.bin\\vitest.cmd' : 'node_modules/.bin/vitest', ['run', '--no-file-parallelism', 'src/contexts/regulatory/integrations/cvm/cvm.e2e.test.ts', 'src/contexts/market/integrations/b3/b3.e2e.test.ts']);
 } finally {
   spawnSync('docker', [...compose, 'down', '--volumes'], { stdio: 'inherit', shell: process.platform === 'win32' });
 }

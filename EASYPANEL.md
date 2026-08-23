@@ -25,7 +25,7 @@ Crie um PostgreSQL e um Redis dentro do mesmo projeto do EasyPanel. Não publiqu
 - Uma réplica.
 - Memória sugerida: 1 GB.
 - Monte um volume persistente em `/data/raw`.
-- Monte um volume com espaço suficiente em `/tmp` ou garanta pelo menos o valor de `CVM_MIN_TEMP_FREE_BYTES` no armazenamento efêmero.
+- Monte um volume com espaço suficiente em `/tmp` ou garanta pelo menos o maior valor entre `CVM_MIN_TEMP_FREE_BYTES` e `B3_MIN_TEMP_FREE_BYTES` no armazenamento efêmero.
 
 ## 4. Variáveis compartilhadas
 
@@ -46,6 +46,13 @@ CVM_MIN_TEMP_FREE_BYTES=1000000000
 CVM_IPE_SYNC_YEARS=2
 CVM_FINANCIAL_SYNC_YEARS=5
 CVM_WORKER_CONCURRENCY=1
+B3_COTAHIST_BASE_URL=https://bvmf.bmfbovespa.com.br/InstDados/SerHist
+B3_REQUEST_TIMEOUT_MS=30000
+B3_DOWNLOAD_TIMEOUT_MS=600000
+B3_MAX_DOWNLOAD_BYTES=1500000000
+B3_MAX_UNCOMPRESSED_BYTES=8000000000
+B3_MIN_TEMP_FREE_BYTES=2000000000
+B3_WORKER_CONCURRENCY=1
 BULLMQ_COMPLETED_RETENTION=500
 BULLMQ_FAILED_RETENTION=1000
 MCP_RATE_LIMIT_PER_MINUTE=120
@@ -56,10 +63,17 @@ Use valores diferentes e fortes para `ADMIN_API_KEY` e `MCP_SERVICE_TOKEN`. O to
 ## 5. Ordem e validação
 
 1. Publique PostgreSQL e Redis.
-2. Publique `mag-api` com migrações habilitadas.
-3. Confirme `https://SEU_DOMINIO/health/ready`.
-4. Publique `mag-worker`.
-5. Execute uma sincronização pequena e confira `/internal/integrations/cvm/runs`.
+2. Crie e valide um snapshot/backup do PostgreSQL antes da migration que consolida identidades B3.
+3. Publique `mag-api` com migrações habilitadas. Se a migration falhar, não inicie API/worker: restaure o snapshot e investigue a colisão reportada.
+4. Confirme `https://SEU_DOMINIO/health/ready`.
+5. Publique `mag-worker` com uma réplica.
+6. Valide uma sincronização CVM pequena e confira `/internal/integrations/cvm/runs`.
+7. Solicite somente o COTAHIST de 2025 como primeiro backfill B3, usando o exemplo do README com `fromYear` e `toYear` iguais a `2025`.
+8. Acompanhe cada `jobId` em `/internal/integrations/b3/jobs/:id` e confirme o arquivo em `/internal/integrations/b3/files` como `PROCESSED`, sem erros consecutivos.
+9. Pelo MCP autenticado, valide `resolve_financial_entity` e `get_asset_history` para `PETR4`, depois `compare_assets` para `PETR4` e `VALE3`. Confirme cobertura contínua, fonte B3, `realtime=false` e warnings de preços não ajustados.
+10. Monitore memória, espaço em `/tmp` e `/data/raw`, duração do job, filas BullMQ e métricas antes de ampliar o backfill para outros anos.
+
+Reserve ao menos 5 GB livres no primeiro piloto anual. O artefato de 2025 tem aproximadamente 89 MB compactado e 784 MB descompactado, além das cópias temporária e persistente e do crescimento do PostgreSQL.
 
 Restrinja `/internal/*` e `/metrics` por rede, proxy ou autenticação adicional. O EasyPanel configura domínio e certificado HTTPS pela seção Domains & Proxy.
 

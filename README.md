@@ -91,3 +91,21 @@ O processo `mag-worker` registra as agendas e também consome as sincronizaçõe
 - `GET /v1/regulatory/notifications`: eventos oficiais paginados por cursor.
 - `GET /internal/integrations/cvm/files`: estado de verificação, download e processamento por arquivo.
 - `get_notifications`: tool MCP para novas divulgações, revisões e períodos financeiros. Aceita filtros por emissor/tipo, `since`, cursor e limite; a IA deve citar `sourceUrl` e não apresentar esses eventos como notícias editoriais ou cotações.
+## Mercado B3 — COTAHIST
+
+O contexto `market` ingere arquivos anuais oficiais COTAHIST em jobs BullMQ separados. Os preços são históricos, não são tempo real e não são ajustados por inflação, dividendos ou outros eventos corporativos.
+
+Solicite um backfill controlado:
+
+```bash
+curl -X POST http://localhost:3000/internal/integrations/b3/cotahist/backfill \
+  -H "content-type: application/json" \
+  -H "x-api-key: change-me-now" \
+  -d '{"fromYear":2024,"toYear":2025,"force":false}'
+```
+
+Consulte o job em `GET /internal/integrations/b3/jobs/:id` e o estado dos arquivos em `GET /internal/integrations/b3/files`.
+
+Tools MCP de mercado: `resolve_financial_entity`, `get_asset`, `get_asset_history`, `get_asset_performance` e `compare_assets`. Todas consultam somente o PostgreSQL previamente sincronizado e devolvem fonte, cobertura e warnings.
+
+O arquivo anual do ano corrente não é agendado automaticamente porque sua disponibilidade não deve ser presumida. A sincronização incremental será adicionada após a validação do artefato oficial correspondente.

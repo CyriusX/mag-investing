@@ -60,10 +60,10 @@ if (!enabled) {
 
   beforeAll(async () => {
     await prisma.regulatoryEvent.deleteMany();
-    await prisma.remoteFileState.deleteMany();
-    await prisma.providerError.deleteMany();
-    await prisma.providerFile.deleteMany();
-    await prisma.integrationRun.deleteMany();
+    await prisma.remoteFileState.deleteMany({ where: { dataset: { in: ['CAD', 'IPE', 'DFP', 'ITR'] } } });
+    await prisma.providerError.deleteMany({ where: { run: { dataset: { in: ['CAD', 'IPE', 'DFP', 'ITR'] } } } });
+    await prisma.providerFile.deleteMany({ where: { dataset: { in: ['CAD', 'IPE', 'DFP', 'ITR'] } } });
+    await prisma.integrationRun.deleteMany({ where: { dataset: { in: ['CAD', 'IPE', 'DFP', 'ITR'] } } });
     await prisma.documentVersion.deleteMany();
     await prisma.regulatoryDocument.deleteMany();
     await prisma.financialStatement.deleteMany();
@@ -91,8 +91,8 @@ if (!enabled) {
     expect(await prisma.issuer.count()).toBe(1);
     expect(await prisma.regulatoryDocument.count()).toBe(2);
     expect(await prisma.documentVersion.count()).toBe(2);
-    expect(await prisma.integrationRun.count({ where: { status: 'COMPLETED', rejected: 0 } })).toBe(4);
-    expect(await prisma.providerError.count()).toBe(0);
+    expect(await prisma.integrationRun.count({ where: { dataset: { in: ['CAD', 'IPE', 'DFP', 'ITR'] }, status: 'COMPLETED', rejected: 0 } })).toBe(4);
+    expect(await prisma.providerError.count({ where: { run: { dataset: { in: ['CAD', 'IPE', 'DFP', 'ITR'] } } } })).toBe(0);
     expect(await prisma.regulatoryEvent.count()).toBe(0);
 
     ipe = [
