@@ -10,8 +10,9 @@ const metricAccounts = {
 } as const;
 
 export async function resolveIssuer(query: string, limit = 10) {
-  const normalized = query.trim();
-  const numeric = normalized.replace(/\D/g, '');
+  const aliases: Record<string, string> = { ABEV3: 'AMBEV', PETR3: 'PETROBRAS', PETR4: 'PETROBRAS', VALE3: 'VALE' };
+  const normalized = aliases[query.trim().toUpperCase()] ?? query.trim();
+  const numeric = /^[\d./\s-]+$/.test(normalized) ? normalized.replace(/\D/g, '') : '';
   const issuers = await prisma.issuer.findMany({
     where: { OR: [
       { legalName: { contains: normalized, mode: 'insensitive' } },

@@ -2,13 +2,15 @@ import { prisma } from '../../platform/database/prisma.js';
 
 export const normalizeFinancialQuery = (value: string) => value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^A-Za-z0-9]+/g, ' ').trim().toUpperCase();
 const dateOnly = (value: Date) => value.toISOString().slice(0, 10);
-const source = { provider: 'B3', resource: 'COTAHIST', adjustedForCorporateActions: false, realtime: false } as const;
+const source = { sourceUrl: 'https://bvmf.bmfbovespa.com.br/pt-br/cotacoes-historicas/FormSeriesHistoricas.asp', provider: 'B3', resource: 'COTAHIST', adjustedForCorporateActions: false, realtime: false } as const;
 export const marketWarnings = ['COTAHIST prices are historical and not adjusted for inflation, dividends or other corporate actions.'] as const;
 
 export async function resolveFinancialEntity(query: string, limit = 10) {
   const normalized = normalizeFinancialQuery(query);
-  const instruments = await prisma.instrument.findMany({
-    where: { OR: [
+  const published = { prices: { some: { sourceFile: { status: 'PROCESSED' as const } } } };
+  const exact = await prisma.instrument.findMany({ where: { ...published, ticker: { equals: normalized, mode: 'insensitive' } }, include: { asset: true }, take: limit, orderBy: { marketType: 'asc' } });
+  const instruments = exact.length ? exact : await prisma.instrument.findMany({
+    where: { ...published, OR: [
       { ticker: { equals: normalized, mode: 'insensitive' } },
       { isin: { equals: normalized, mode: 'insensitive' } },
       { aliases: { some: { normalizedAlias: { contains: normalized } } } },
@@ -27,36 +29,48 @@ export async function resolveFinancialEntity(query: string, limit = 10) {
 }
 
 export async function getAsset(identifier: string) {
-  const instrument = await prisma.instrument.findFirst({
-    where: { OR: [{ id: identifier }, { ticker: { equals: identifier, mode: 'insensitive' } }] },
+  const candidates = await prisma.instrument.findMany({
+    where: { prices: { some: { sourceFile: { status: 'PROCESSED' } } }, OR: [{ id: identifier }, { ticker: { equals: identifier, mode: 'insensitive' } }] },
     include: { asset: true },
-    orderBy: { lastSeenAt: 'desc' },
+    orderBy: { lastSeenAt: 'desc' }, take: 2,
   });
+  if (candidates.length > 1) throw new Error('Ambiguous instrument; resolve_financial_entity and use instrumentId');
+  const instrument = candidates[0];
   if (!instrument) return null;
+  const [coverage, latest] = await Promise.all([
+    prisma.instrumentPrice.aggregate({ where: { instrumentId: instrument.id, sourceFile: { status: 'PROCESSED' } }, _min: { referenceDate: true }, _max: { referenceDate: true } }),
+    prisma.instrumentPrice.findFirst({ where: { instrumentId: instrument.id, sourceFile: { status: 'PROCESSED' } }, orderBy: { referenceDate: 'desc' }, include: { sourceFile: { select: { externalId: true, sourceUrl: true, fetchedAt: true } } } }),
+  ]);
+  if (!latest || !coverage._min.referenceDate || !coverage._max.referenceDate) return null;
+  const remote = await prisma.remoteFileState.findUnique({ where: { dataset_externalId: { dataset: 'COTAHIST', externalId: latest.sourceFile.externalId } }, select: { lastCheckedAt: true, lastProcessedAt: true } });
   return {
     instrumentId: instrument.id, assetId: instrument.assetId, ticker: instrument.ticker, isin: instrument.isin,
     name: instrument.asset.name, type: instrument.asset.type, market: instrument.market, marketType: instrument.marketType,
     specification: instrument.specification, currency: instrument.asset.currency,
-    coverage: { from: dateOnly(instrument.firstSeenAt), to: dateOnly(instrument.lastSeenAt) }, source, warnings: [...marketWarnings],
+    coverage: { from: dateOnly(coverage._min.referenceDate), to: dateOnly(coverage._max.referenceDate) }, source: { ...source, sourceUrl: latest.sourceFile.sourceUrl }, freshness: { fetchedAt: latest.sourceFile.fetchedAt.toISOString(), lastCheckedAt: remote?.lastCheckedAt.toISOString() ?? null, lastProcessedAt: remote?.lastProcessedAt?.toISOString() ?? null }, warnings: [...marketWarnings],
   };
 }
 
 export async function getAssetHistory(identifier: string, from: Date, to: Date, limit = 500) {
   const asset = await getAsset(identifier); if (!asset) return null;
-  const prices = await prisma.instrumentPrice.findMany({
-    where: { instrumentId: asset.instrumentId, referenceDate: { gte: from, lte: to } },
-    orderBy: { referenceDate: 'asc' }, take: limit,
+  if (!Number.isFinite(from.getTime()) || !Number.isFinite(to.getTime()) || from > to) throw new Error('Invalid date range');
+  const rows = await prisma.instrumentPrice.findMany({
+    where: { sourceFile: { status: 'PROCESSED' }, instrumentId: asset.instrumentId, referenceDate: { gte: from, lte: to } },
+    orderBy: { referenceDate: 'asc' }, take: limit + 1,
+    include: { sourceFile: { select: { sourceUrl: true, fetchedAt: true, checksum: true } } },
   });
+  const prices = rows.slice(0, limit);
   return {
     asset, requestedRange: { from: dateOnly(from), to: dateOnly(to) },
     effectiveRange: prices.length ? { from: dateOnly(prices[0]!.referenceDate), to: dateOnly(prices.at(-1)!.referenceDate) } : null,
-    prices: prices.map((price) => ({ date: dateOnly(price.referenceDate), distributionNumber: price.distributionNumber || null, open: price.open.toString(), high: price.high.toString(), low: price.low.toString(), average: price.average.toString(), close: price.close.toString(), trades: price.trades, quantity: price.quantity.toString(), volume: price.volume.toString() })),
-    truncated: prices.length === limit, source, warnings: prices.length ? [...marketWarnings] : [...marketWarnings, 'No trading observations were found in the requested range.'],
+    prices: prices.map((price) => ({ date: dateOnly(price.referenceDate), distributionNumber: price.distributionNumber || null, open: price.open.toString(), high: price.high.toString(), low: price.low.toString(), average: price.average.toString(), close: price.close.toString(), trades: price.trades, quantity: price.quantity.toString(), volume: price.volume.toString(), sourceUrl: price.sourceFile.sourceUrl, fetchedAt: price.sourceFile.fetchedAt.toISOString(), checksum: price.sourceFile.checksum })),
+    truncated: rows.length > limit, source: asset.source, warnings: prices.length ? [...marketWarnings, ...(asset.coverage.from > dateOnly(from) || asset.coverage.to < dateOnly(to) ? ['Available trading coverage does not span the entire requested range; use effectiveRange.'] : [])] : [...marketWarnings, 'No trading observations were found in the requested range.'],
   };
 }
 
 export async function getAssetPerformance(identifier: string, from: Date, to: Date) {
   const history = await getAssetHistory(identifier, from, to, 10_000); if (!history) return null;
+  if (history.truncated) throw new Error('Performance exceeds supported coverage');
   if (!history.prices.length) return { asset: history.asset, requestedRange: history.requestedRange, effectiveRange: null, performance: null, source, warnings: history.warnings };
   const first = history.prices[0]!; const last = history.prices.at(-1)!;
   const initial = Number(first.close); const final = Number(last.close);

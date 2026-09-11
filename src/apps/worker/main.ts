@@ -1,3 +1,4 @@
+import { registerB3Schedules } from './b3-schedules.js';
 import { randomUUID } from 'node:crypto';
 import { Worker } from 'bullmq';
 import { B3_COTAHIST_JOB, CVM_FILE_JOB, CVM_SYNC_JOB, b3Queue, cvmQueue, redis } from '../../contexts/platform/jobs/queues.js';
@@ -21,6 +22,7 @@ const b3Sync = new SyncB3Cotahist(new B3CotahistSource(), storage, new B3Cotahis
 
 async function main() {
   const schedules = await registerCvmSchedules();
+  await registerB3Schedules();
   await prisma.auditLog.create({ data: { actor: 'worker', action: 'schedules.registered', entityType: 'bullmq_scheduler', correlationId: randomUUID(), metadata: { cvm: schedules, timezone: env.CVM_SCHEDULE_TIMEZONE } } });
 
   const cvmWorker = new Worker('cvm-ingestion', async (job) => {
@@ -40,7 +42,7 @@ async function main() {
   b3Worker.on('failed', (job, error) => logger.error({ jobId: job?.id, error }, 'B3 job failed'));
 
   const refreshTimer = setInterval(() => {
-    void registerCvmSchedules().catch((error) => logger.error({ error }, 'CVM schedule refresh failed'));
+    void Promise.all([registerCvmSchedules(), registerB3Schedules()]).catch((error) => logger.error({ error }, 'CVM schedule refresh failed'));
   }, 6 * 60 * 60 * 1_000);
 
   let shuttingDown = false;

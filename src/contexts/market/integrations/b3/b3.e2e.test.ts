@@ -47,8 +47,9 @@ const cotahist = [
 const cotahistZip = zipSync({ 'COTAHIST_A2026.TXT': strToU8(cotahist) });
 
 class FixtureCotahistSource implements CotahistSource {
+  constructor(private readonly bytes: Uint8Array = cotahistZip) {}
   async fetch(_file: CotahistFile) {
-    const bytes = cotahistZip;
+    const bytes = this.bytes;
     const directory = await mkdtemp(join(tmpdir(), 'mag-b3-e2e-'));
     const path = join(directory, 'artifact.zip');
     await writeFile(path, bytes);
@@ -121,4 +122,33 @@ if (!enabled) {
     expect((comparison.structuredContent as { result: { assets: unknown[] } }).result.assets).toHaveLength(2);
     await client.close(); await server.close();
   });
+  it('updates corrected observations without duplicating identities', async () => {
+    const revised = cotahist.replace(quoteLine('20260819', 'PETR4', 'PETROBRAS', 'BRPETRACNPR6', '3300', '2'), quoteLine('20260819', 'PETR4', 'PETROBRAS', 'BRPETRACNPR6', '3400', '2'));
+    const corrected = new SyncB3Cotahist(new FixtureCotahistSource(zipSync({ 'COTAHIST_A2026.TXT': strToU8(revised) })), storage, new B3CotahistProcessor());
+    await corrected.executeFile(cotahistFileFor(2026, 'https://example.test'), randomUUID(), true);
+    const price = await prisma.instrumentPrice.findFirstOrThrow({ where: { instrument: { ticker: 'PETR4' }, referenceDate: new Date('2026-08-19') } });
+    expect(price.close.toString()).toBe('34');
+    expect(await prisma.instrumentPrice.count()).toBe(4);
+    expect(await prisma.instrument.count()).toBe(2);
+  });
+
+  it('rejects a malformed tail before persisting any records', async () => {
+    const broken = '00'.padEnd(COTAHIST_RECORD_LENGTH) + '\r\n' + quoteLine('20260819', 'FAIL3', 'FAIL', 'BRFAILACNOR0', '1000') + '\r\n99invalid';
+    const brokenSync = new SyncB3Cotahist(new FixtureCotahistSource(zipSync({ 'COTAHIST_A2026.TXT': strToU8(broken) })), storage, new B3CotahistProcessor());
+    await expect(brokenSync.executeFile(cotahistFileFor(2026, 'https://example.test'), randomUUID(), true)).rejects.toThrow(/record length/);
+    expect(await prisma.instrument.count({ where: { ticker: 'FAIL3' } })).toBe(0);
+    expect(await prisma.instrumentPrice.count()).toBe(4);
+  });
+
+  it('normalizes quoted lots to unit prices while preserving monetary volume', async () => {
+    const line = quoteLine('20260819', 'LOT3', 'LOT', 'BRLOTACNOR00', '6000').split('');
+    put(line, 211, 217, '1000');
+    const data = ['00'.padEnd(COTAHIST_RECORD_LENGTH), line.join(''), '99'.padEnd(COTAHIST_RECORD_LENGTH)].join('\r\n');
+    const lotSync = new SyncB3Cotahist(new FixtureCotahistSource(zipSync({ 'COTAHIST_A2026.TXT': strToU8(data) })), storage, new B3CotahistProcessor());
+    await lotSync.executeFile(cotahistFileFor(2026, 'https://example.test'), randomUUID(), true);
+    const price = await prisma.instrumentPrice.findFirstOrThrow({ where: { instrument: { ticker: 'LOT3' } } });
+    expect(price.close.toString()).toBe('0.06');
+    expect(price.volume.toString()).toBe('600000');
+  });
+
 });

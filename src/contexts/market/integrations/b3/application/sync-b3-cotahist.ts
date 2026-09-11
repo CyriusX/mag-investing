@@ -8,6 +8,16 @@ export class SyncB3Cotahist {
   constructor(private readonly source: CotahistSource, private readonly storage: ObjectStorage, private readonly processor: B3CotahistProcessor) {}
 
   async executeFile(file: CotahistFile, correlationId = randomUUID(), force = false): Promise<void> {
+    // Transaction-scoped advisory lock is released on disconnect/error and serializes
+    // annual ingestions across workers (instrument identities can span years).
+    await prisma.$transaction(async (tx) => {
+      const [lock] = await tx.$queryRaw<Array<{ locked: boolean }>>`SELECT pg_try_advisory_xact_lock(73400231) AS locked`;
+      if (!lock?.locked) throw new Error('B3 ingestion already running; retry later');
+      await this.executeLocked(file, correlationId, force);
+    }, { timeout: 1_800_000, maxWait: 5_000 });
+  }
+
+  private async executeLocked(file: CotahistFile, correlationId: string, force: boolean): Promise<void> {
     const dataset = 'COTAHIST' as const;
     const run = await prisma.integrationRun.create({ data: { dataset, correlationId, status: 'PROCESSING', startedAt: new Date(), discovered: 1 } });
     const previous = await prisma.remoteFileState.findUnique({ where: { dataset_externalId: { dataset, externalId: file.externalId } } });
@@ -33,6 +43,7 @@ export class SyncB3Cotahist {
         providerFileId = created.id;
       } else providerFileId = existing.id;
       stage = 'process';
+      await prisma.providerFile.update({ where: { id: providerFileId }, data: { status: 'DOWNLOADED' } });
       const result = await this.processor.process(file, artifact.path, providerFileId);
       await prisma.providerFile.update({ where: { id: providerFileId }, data: { status: 'PROCESSED' } });
       const now = new Date();

@@ -1,0 +1,7 @@
+services:
+  postgres-e2e:
+    tmpfs: !reset []
+    volumes:
+      - b3-live-data:/var/lib/postgresql/data
+volumes:
+  b3-live-data:
